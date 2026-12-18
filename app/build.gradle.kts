@@ -19,8 +19,8 @@ android {
         applicationId = "io.github.hhhmb763collab.cnrankings"
         minSdk = 31
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.2.1"
+        versionCode = 5
+        versionName = "0.2.2"
     }
     buildFeatures {
         compose = true
@@ -71,5 +71,6 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.runtime)
     implementation(libs.coil.compose)
+    implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
 }

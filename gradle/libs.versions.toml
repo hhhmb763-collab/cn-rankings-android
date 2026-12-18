@@ -6,6 +6,7 @@ activityCompose = "1.13.0"
 compose = "1.13.0"
 coui = "17.0.1"
 coil = "2.7.0"
+okhttp = "4.12.0"
 coroutines = "1.11.0"
 
 [libraries]
@@ -17,6 +18,7 @@ androidx-compose-runtime = { group = "androidx.compose.runtime", name = "runtime
 coui = { module = "io.github.itoseo:coui", version.ref = "coui" }
 coui-icons = { module = "io.github.itoseo:coui-icons", version.ref = "coui" }
 coil-compose = { module = "io.coil-kt:coil-compose", version.ref = "coil" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 
 [plugins]

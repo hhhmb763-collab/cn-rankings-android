@@ -11,9 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.MutatePriority
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,8 +52,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -62,7 +69,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.compose.LocalImageLoader
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import com.itos.coui.button.Button
 import com.itos.coui.button.CouiButtonStyle
 import com.itos.coui.layout.Divider
@@ -112,9 +123,43 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// 豆瓣图片域名 img*.doubanio.com 有防盗链：无 Referer 返回 418，带豆瓣 Referer 才 200。
+// 给 Coil 的 OkHttp 加拦截器，只对 doubanio.com 补 Referer/UA，其他平台请求原样放行。
+@Composable
+private fun rememberPosterImageLoader(): ImageLoader {
+    val context = LocalContext.current
+    return remember {
+        ImageLoader.Builder(context)
+            .okHttpClient {
+                OkHttpClient.Builder()
+                    .addInterceptor(Interceptor { chain ->
+                        val req = chain.request()
+                        if (req.url.host.endsWith("doubanio.com")) {
+                            chain.proceed(
+                                req.newBuilder()
+                                    .header("Referer", "https://movie.douban.com/")
+                                    .header(
+                                        "User-Agent",
+                                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                                            "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                                            "Chrome/120.0 Safari/537.36",
+                                    )
+                                    .build()
+                            )
+                        } else {
+                            chain.proceed(req)
+                        }
+                    })
+                    .build()
+            }
+            .build()
+    }
+}
+
 @Composable
 private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
     val context = LocalContext.current
+    val imageLoader = rememberPosterImageLoader()
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var tabIdx by remember { mutableIntStateOf(0) }
     var showPoster by remember { mutableStateOf(prefs.getBoolean("showPoster", true)) }
@@ -196,10 +241,16 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
         }
     }
 
+    // 行在窗口中的位置（惯性滚动中点击时按落点找行用）
+    val rowBounds = remember { mutableMapOf<String, Rect>() }
+    var listOrigin by remember { mutableStateOf(Offset.Zero) }
+
     val detail = selected
     if (detail != null) {
         BackHandler { selected = null }
-        DetailPage(item = detail, aggregate = platform.id == "all", onBack = { selected = null })
+        CompositionLocalProvider(LocalImageLoader provides imageLoader) {
+            DetailPage(item = detail, aggregate = platform.id == "all", onBack = { selected = null })
+        }
         return
     }
 
@@ -212,6 +263,7 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
         }
     }
 
+    CompositionLocalProvider(LocalImageLoader provides imageLoader) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
@@ -289,7 +341,49 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
         } else {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().consumeWindowInsets(padding),
+            modifier = Modifier.fillMaxSize().consumeWindowInsets(padding)
+                .onGloballyPositioned { listOrigin = it.boundsInRoot().topLeft }
+                // 惯性滚动中点击：按下立即停滚，抬起时若是轻点（位移小、时间短）
+                // 直接打开落点所在行，不让这次点击被滚动吞掉；拖动则不干预、正常滚动。
+                .pointerInput(items) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val down = event.changes.firstOrNull { it.changedToDown() }
+                                ?: continue
+                            if (!listState.isScrollInProgress) continue
+                            scope.launch {
+                                listState.scroll(MutatePriority.PreventUserInput) { }
+                            }
+                            val downPos = down.position
+                            var moved = false
+                            var upPos: Offset? = null
+                            var upTime = 0L
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if ((ch.position - downPos).getDistance() >
+                                    viewConfiguration.touchSlop
+                                ) moved = true
+                                if (ch.changedToUp()) {
+                                    upPos = ch.position
+                                    upTime = ch.uptimeMillis
+                                    if (!moved) ch.consume()
+                                    break
+                                }
+                                if (!ch.pressed) break
+                            }
+                            val up = upPos
+                            if (!moved && up != null && upTime - down.uptimeMillis < 500) {
+                                val rootPos = listOrigin + up
+                                val hit = items.firstOrNull {
+                                    rowBounds[it.key]?.contains(rootPos) == true
+                                }
+                                if (hit != null) selected = hit
+                            }
+                        }
+                    }
+                },
             contentPadding = PaddingValues(
                 top = padding.calculateTopPadding(),
                 bottom = padding.calculateBottomPadding() + 24.dp,
@@ -381,6 +475,7 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
                                     aggregate = platform.id == "all",
                                     showPoster = showPoster,
                                     onClick = { selected = item },
+                                    onBounds = { rowBounds[item.key] = it },
                                 )
                             }
                         }
@@ -416,6 +511,7 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
         }
         }
     }
+    }
 }
 
 @Composable
@@ -426,45 +522,80 @@ private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> 
     LaunchedEffect(selected, labels.size) {
         if (selected in labels.indices) rowState.animateScrollToItem(selected)
     }
+    // 自定义横向拖拽：Initial 阶段观察、超过 4dp 小阈值才接管并消费，
+    // 慢拖跟手（远程鼠标慢拖也有效），未超阈值不消费、chip 点选正常；
+    // 松手按速度惯性甩动；滚轮横滚一并处理。
+    var pendingScroll = 0f
+    var scrollJob: Job? = null
+    fun queueScroll(delta: Float) {
+        pendingScroll += delta
+        if (scrollJob?.isActive == true) return
+        scrollJob = scope.launch {
+            while (pendingScroll != 0f) {
+                val d = pendingScroll
+                pendingScroll = 0f
+                rowState.scrollBy(d)
+            }
+        }
+    }
+    fun fling(velocity: Float) {
+        scope.launch {
+            var v = velocity
+            var last = withFrameMillis { it }
+            while (abs(v) > 60f) {
+                val now = withFrameMillis { it }
+                val dt = (now - last) / 1000f
+                last = now
+                if (dt <= 0f) continue
+                val want = v * dt
+                val consumed = rowState.scrollBy(want)
+                if (abs(consumed) < abs(want) * 0.5f) break
+                v *= exp(-dt * 4f)
+            }
+        }
+    }
     LazyRow(
         state = rowState,
-        // 关掉 LazyRow 自带滚动，改用 draggable 统一处理触摸与鼠标拖拽
-        // （远程控制的鼠标拖拽在自带滚动下无反应），带惯性甩动；滚轮单独处理
         userScrollEnabled = false,
         modifier = Modifier.fillMaxWidth()
-            .draggable(
-                state = rememberDraggableState { delta ->
-                    scope.launch { rowState.scrollBy(-delta) }
-                },
-                orientation = Orientation.Horizontal,
-                onDragStopped = { velocity ->
-                    // 手写惯性甩动：按帧衰减滚动，撞到边界即停
-                    scope.launch {
-                        var v = -velocity
-                        var last = withFrameMillis { it }
-                        while (abs(v) > 60f) {
-                            val now = withFrameMillis { it }
-                            val dt = (now - last) / 1000f
-                            last = now
-                            if (dt <= 0f) continue
-                            val want = v * dt
-                            val consumed = rowState.scrollBy(want)
-                            if (abs(consumed) < abs(want) * 0.5f) break
-                            v *= exp(-dt * 4f)
-                        }
-                    }
-                },
-            )
             .pointerInput(Unit) {
+                val threshold = 4.dp.toPx()
                 awaitPointerEventScope {
                     while (true) {
-                        val event = awaitPointerEvent()
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.type == PointerEventType.Scroll) {
                             val delta = event.changes.firstOrNull()?.scrollDelta
                             if (delta != null && (delta.x != 0f || delta.y != 0f)) {
-                                scope.launch { rowState.scrollBy((delta.x + delta.y) * 40f) }
+                                queueScroll((delta.x + delta.y) * 40f)
                                 event.changes.forEach { it.consume() }
                             }
+                            continue
+                        }
+                        val down = event.changes.firstOrNull { it.changedToDown() } ?: continue
+                        val tracker = VelocityTracker()
+                        tracker.addPosition(down.uptimeMillis, down.position)
+                        var lastX = down.position.x
+                        var cumX = 0f
+                        var dragging = false
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            tracker.addPosition(ch.uptimeMillis, ch.position)
+                            val dx = ch.position.x - lastX
+                            lastX = ch.position.x
+                            cumX += dx
+                            if (!dragging && abs(cumX) > threshold) {
+                                dragging = true
+                                queueScroll(-cumX)
+                            } else if (dragging) {
+                                queueScroll(-dx)
+                            }
+                            if (dragging) ch.consume()
+                            if (ch.changedToUp()) {
+                                if (dragging) fling(-tracker.calculateVelocity().x)
+                                break
+                            }
+                            if (!ch.pressed) break
                         }
                     }
                 }
@@ -496,8 +627,16 @@ private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> 
     }
 }
 @Composable
-private fun RankRow(item: RankItem, displayRank: Int, aggregate: Boolean, showPoster: Boolean, onClick: () -> Unit) {
+private fun RankRow(
+    item: RankItem,
+    displayRank: Int,
+    aggregate: Boolean,
+    showPoster: Boolean,
+    onClick: () -> Unit,
+    onBounds: (Rect) -> Unit = {},
+) {
     val colors = CouiTheme.colorScheme
+    Box(Modifier.onGloballyPositioned { onBounds(it.boundsInRoot()) }) {
     Item(
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -514,7 +653,7 @@ private fun RankRow(item: RankItem, displayRank: Int, aggregate: Boolean, showPo
                 )
                 if (showPoster && item.poster.isNotEmpty()) {
                     AsyncImage(
-                        model = item.poster,
+                        model = bigPoster(item.poster),
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(width = 52.dp, height = 74.dp)
@@ -568,6 +707,7 @@ private fun RankRow(item: RankItem, displayRank: Int, aggregate: Boolean, showPo
             }
         },
     )
+    }
 }
 
 
@@ -856,7 +996,10 @@ private fun DetailPage(item: RankItem, aggregate: Boolean, onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
-            val hero = item.backdrop.ifEmpty { item.poster }
+            // 豆瓣列表图是 s_ratio 小图，详情页换 m_ratio 中图更清晰（同域名同路径规则）
+            fun bigPoster(u: String) =
+                if (u.contains("doubanio.com")) u.replace("s_ratio_poster", "m_ratio_poster") else u
+            val hero = bigPoster(item.backdrop.ifEmpty { item.poster })
             if (hero.isNotEmpty()) {
                 AsyncImage(
                     model = hero,
