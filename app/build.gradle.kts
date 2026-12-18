@@ -19,8 +19,8 @@ android {
         applicationId = "io.github.hhhmb763collab.cnrankings"
         minSdk = 31
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.2.0"
     }
     buildFeatures {
         compose = true
@@ -64,6 +64,7 @@ android {
 
 dependencies {
     implementation(libs.coui)
+    implementation(libs.coui.icons)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)

@@ -2,6 +2,8 @@ package io.github.hhhmb763collab.cnrankings
 
 import android.content.Intent
 import android.net.Uri
+import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -58,7 +60,11 @@ import com.itos.coui.button.CouiButtonStyle
 import com.itos.coui.layout.Divider
 import com.itos.coui.layout.Group
 import com.itos.coui.layout.Item
+import com.itos.coui.icons.CouiIcons
 import com.itos.coui.layout.Scaffold
+import com.itos.coui.navigation.CouiNavigationItem
+import com.itos.coui.navigation.NavigationBar
+import com.itos.coui.switch.Switch
 import com.itos.coui.segmentbutton.SegmentedControl
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text
@@ -71,17 +77,36 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
         setContent {
-            CouiTheme(darkTheme = isSystemInDarkTheme()) {
-                RankingsApp()
+            var themeMode by remember { mutableIntStateOf(prefs.getInt("themeMode", 0)) }
+            val dark = when (themeMode) {
+                1 -> false
+                2 -> true
+                else -> isSystemInDarkTheme()
+            }
+            CouiTheme(darkTheme = dark) {
+                RankingsApp(
+                    themeMode = themeMode,
+                    onThemeModeChange = {
+                        themeMode = it
+                        prefs.edit().putInt("themeMode", it).apply()
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun RankingsApp() {
-    var platformIdx by remember { mutableIntStateOf(0) }
+private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var tabIdx by remember { mutableIntStateOf(0) }
+    var showPoster by remember { mutableStateOf(prefs.getBoolean("showPoster", true)) }
+    var platformIdx by remember {
+        mutableIntStateOf(prefs.getInt("defaultPlatform", 0).coerceIn(0, Catalog.platforms.lastIndex))
+    }
     var categoryIdx by remember { mutableIntStateOf(0) }
     var sortIdx by remember { mutableIntStateOf(0) }
     var refreshKey by remember { mutableIntStateOf(0) }
@@ -157,14 +182,14 @@ private fun RankingsApp() {
             TopAppBar(
                 title = {
                     BasicText(
-                        "${platform.boardTitle}-${category.label}",
+                        if (tabIdx == 0) "${platform.boardTitle}-${category.label}" else "设置",
                         style = LocalCouiTextStyle.current,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
                 actions = {
-                    Button(
+                    if (tabIdx == 0) Button(
                         onClick = { refreshKey++ },
                         style = CouiButtonStyle.Secondary,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
@@ -174,7 +199,51 @@ private fun RankingsApp() {
                 },
             )
         },
+        bottomBar = {
+            if (Build.VERSION.SDK_INT >= 34) {
+                NavigationBar(
+                    items = listOf(
+                        CouiNavigationItem(
+                            title = "首页",
+                            icon = CouiIcons.Outlined.Grid,
+                            selectedIcon = CouiIcons.Filled.Grid,
+                        ),
+                        CouiNavigationItem(
+                            title = "设置",
+                            icon = CouiIcons.Outlined.Setting,
+                            selectedIcon = CouiIcons.Filled.Setting,
+                        ),
+                    ),
+                    selectedIndex = tabIdx,
+                    showSelectionIndicator = true,
+                    onSelection = { tabIdx = it },
+                )
+            } else {
+                SelectorRow(
+                    labels = listOf("首页", "设置"),
+                    selected = tabIdx,
+                    onSelect = { tabIdx = it },
+                )
+            }
+        },
     ) { padding ->
+        if (tabIdx == 1) {
+            SettingsPage(
+                padding = padding,
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
+                defaultPlatform = prefs.getInt("defaultPlatform", 0)
+                    .coerceIn(0, Catalog.platforms.lastIndex),
+                onDefaultPlatformChange = {
+                    prefs.edit().putInt("defaultPlatform", it).apply()
+                },
+                showPoster = showPoster,
+                onShowPosterChange = {
+                    showPoster = it
+                    prefs.edit().putBoolean("showPoster", it).apply()
+                },
+            )
+        } else {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().consumeWindowInsets(padding),
@@ -248,7 +317,7 @@ private fun RankingsApp() {
                         Group(title = "${platform.boardTitle}-${category.label}") {
                             items.forEachIndexed { index, item ->
                                 if (index > 0) Divider()
-                                RankRow(item = item, onClick = { selected = item })
+                                RankRow(item = item, showPoster = showPoster, onClick = { selected = item })
                             }
                         }
                     }
@@ -280,6 +349,7 @@ private fun RankingsApp() {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -321,7 +391,7 @@ private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> 
     }
 }
 @Composable
-private fun RankRow(item: RankItem, onClick: () -> Unit) {
+private fun RankRow(item: RankItem, showPoster: Boolean, onClick: () -> Unit) {
     val colors = CouiTheme.colorScheme
     Item(
         onClick = onClick,
@@ -337,7 +407,7 @@ private fun RankRow(item: RankItem, onClick: () -> Unit) {
                     ),
                     modifier = Modifier.width(36.dp),
                 )
-                if (item.poster.isNotEmpty()) {
+                if (showPoster && item.poster.isNotEmpty()) {
                     AsyncImage(
                         model = item.poster,
                         contentDescription = item.title,
@@ -385,6 +455,82 @@ private fun RankRow(item: RankItem, onClick: () -> Unit) {
             }
         },
     )
+}
+
+
+@Composable
+private fun SettingsPage(
+    padding: PaddingValues,
+    themeMode: Int,
+    onThemeModeChange: (Int) -> Unit,
+    defaultPlatform: Int,
+    onDefaultPlatformChange: (Int) -> Unit,
+    showPoster: Boolean,
+    onShowPosterChange: (Boolean) -> Unit,
+) {
+    var defaultIdx by remember { mutableIntStateOf(defaultPlatform) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().consumeWindowInsets(padding),
+        contentPadding = PaddingValues(
+            top = padding.calculateTopPadding(),
+            bottom = padding.calculateBottomPadding() + 24.dp,
+        ),
+    ) {
+        item(key = "appearance") {
+            Group(title = "外观") {
+                Item(title = {
+                    Text(text = "深浅色模式", kind = CouiTextKind.ItemTitle)
+                })
+                SegmentedControl(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    labels = listOf("跟随系统", "浅色", "深色"),
+                    selectedIndex = themeMode.coerceIn(0, 2),
+                    onSelected = onThemeModeChange,
+                    small = true,
+                )
+                Divider()
+                Item(
+                    title = { Text(text = "显示海报", kind = CouiTextKind.ItemTitle) },
+                    summary = {
+                        Text(text = "关闭后榜单只显示文字，加载更快", kind = CouiTextKind.ItemSummary)
+                    },
+                    trailing = {
+                        Switch(checked = showPoster, onCheckedChange = onShowPosterChange)
+                    },
+                )
+            }
+        }
+        item(key = "default-platform") {
+            Group(title = "默认平台") {
+                Item(summary = {
+                    Text(text = "下次打开 App 时默认显示的平台", kind = CouiTextKind.ItemSummary)
+                }, title = {
+                    Text(text = "启动平台", kind = CouiTextKind.ItemTitle)
+                })
+            }
+            SelectorRow(
+                labels = Catalog.platforms.map { it.label },
+                selected = defaultIdx,
+                onSelect = {
+                    defaultIdx = it
+                    onDefaultPlatformChange(it)
+                },
+            )
+        }
+        item(key = "about") {
+            Group(title = "关于") {
+                Item(
+                    title = { Text(text = "国内影视排行榜", kind = CouiTextKind.ItemTitle) },
+                    summary = {
+                        Text(
+                            text = "版本 0.2.0 · 腾讯/爱奇艺/优酷/芒果/B站/豆瓣与全平台聚合榜，数据直连各平台公开接口",
+                            kind = CouiTextKind.ItemSummary,
+                        )
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable
