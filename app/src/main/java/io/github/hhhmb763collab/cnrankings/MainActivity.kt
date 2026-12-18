@@ -11,7 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.MutatePriority
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -653,7 +653,7 @@ private fun RankRow(
                 )
                 if (showPoster && item.poster.isNotEmpty()) {
                     AsyncImage(
-                        model = bigPoster(item.poster),
+                        model = item.poster,
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(width = 52.dp, height = 74.dp)
@@ -1014,7 +1014,7 @@ private fun DetailPage(item: RankItem, aggregate: Boolean, onBack: () -> Unit) {
             Row(verticalAlignment = Alignment.Top) {
                 if (item.poster.isNotEmpty()) {
                     AsyncImage(
-                        model = item.poster,
+                        model = bigPoster(item.poster),
                         contentDescription = item.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(width = 84.dp, height = 120.dp)
