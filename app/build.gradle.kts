@@ -19,26 +19,22 @@ android {
         applicationId = "io.github.hhhmb763collab.cnrankings"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
     }
     buildFeatures {
         compose = true
     }
     val releaseSigningConfig = if (hasSigning) {
         val ksFile = rootProject.file(envKeystoreFile!!)
-        println("SIGNING_DIAG hasSigning=true keystoreFile=" + ksFile.absolutePath + " exists=" + ksFile.isFile)
         require(ksFile.isFile) { "签名密钥文件不存在: " + ksFile.absolutePath }
         signingConfigs.create("releaseSigning") {
             storeFile = ksFile
             storePassword = envStorePassword
             keyAlias = envKeyAlias
             keyPassword = envKeyPassword
-        }.also {
-            println("SIGNING_DIAG cfg.storeFile=" + it.storeFile + " alias=" + it.keyAlias)
         }
     } else {
-        println("SIGNING_DIAG hasSigning=false")
         null
     }
     buildTypes {

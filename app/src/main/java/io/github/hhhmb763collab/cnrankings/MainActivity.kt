@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -285,22 +286,40 @@ private fun RankingsApp() {
 
 @Composable
 private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val rowState = rememberLazyListState()
+    LaunchedEffect(selected, labels.size) {
+        if (selected in labels.indices) rowState.animateScrollToItem(selected)
+    }
     LazyRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        state = rowState,
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         itemsIndexed(labels) { index, label ->
-            Button(
-                onClick = { onSelect(index) },
-                style = if (index == selected) CouiButtonStyle.Primary else CouiButtonStyle.Secondary,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+            val isSelected = index == selected
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isSelected) colors.accent else colors.container)
+                    .clickable { onSelect(index) }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(text = label, kind = CouiTextKind.Button, maxLines = 1)
+                BasicText(
+                    text = label,
+                    style = TextStyle(
+                        color = if (isSelected) Color.White else colors.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                    ),
+                    maxLines = 1,
+                )
             }
         }
     }
 }
-
 @Composable
 private fun RankRow(item: RankItem, onClick: () -> Unit) {
     val colors = CouiTheme.colorScheme
