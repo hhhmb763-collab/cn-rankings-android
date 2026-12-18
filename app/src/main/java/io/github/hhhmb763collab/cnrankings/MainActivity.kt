@@ -10,10 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.animation.core.rememberSplineBasedDecay
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.animateDecay
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
@@ -50,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -85,6 +84,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.exp
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -422,7 +423,6 @@ private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> 
     val colors = CouiTheme.colorScheme
     val rowState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val decay = rememberSplineBasedDecay<Float>()
     LaunchedEffect(selected, labels.size) {
         if (selected in labels.indices) rowState.animateScrollToItem(selected)
     }
@@ -438,7 +438,21 @@ private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> 
                 },
                 orientation = Orientation.Horizontal,
                 onDragStopped = { velocity ->
-                    scope.launch { rowState.animateDecay(-velocity, decay) }
+                    // 手写惯性甩动：按帧衰减滚动，撞到边界即停
+                    scope.launch {
+                        var v = -velocity
+                        var last = withFrameMillis { it }
+                        while (abs(v) > 60f) {
+                            val now = withFrameMillis { it }
+                            val dt = (now - last) / 1000f
+                            last = now
+                            if (dt <= 0f) continue
+                            val want = v * dt
+                            val consumed = rowState.scrollBy(want)
+                            if (abs(consumed) < abs(want) * 0.5f) break
+                            v *= exp(-dt * 4f)
+                        }
+                    }
                 },
             )
             .pointerInput(Unit) {
