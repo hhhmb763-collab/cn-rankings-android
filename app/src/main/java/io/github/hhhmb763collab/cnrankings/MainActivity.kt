@@ -80,7 +80,11 @@ import com.itos.coui.text.Text
 import com.itos.coui.theme.CouiTheme
 import com.itos.coui.theme.LocalCouiTextStyle
 import com.itos.coui.topappbar.TopAppBar
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,6 +134,16 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
     // 列表状态提升到详情页判断之前：进详情再返回时不销毁，滚动位置和已加载分页都保留
     val listState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
         androidx.compose.foundation.lazy.LazyListState()
+    }
+
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var autoCheckUpdate by remember { mutableStateOf(prefs.getBoolean("autoCheckUpdate", true)) }
+    LaunchedEffect(Unit) {
+        if (autoCheckUpdate) {
+            // 启动自动检查：静默进行，有新版才在首页/设置小提示，失败不打扰
+            runCatching { Updater.check(Updater.currentVersion(context)) }
+                .onSuccess { updateInfo = it }
+        }
     }
 
     val platform = Catalog.platforms[platformIdx]
@@ -263,6 +277,13 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
                     showPoster = it
                     prefs.edit().putBoolean("showPoster", it).apply()
                 },
+                updateInfo = updateInfo,
+                onUpdateInfoChange = { updateInfo = it },
+                autoCheckUpdate = autoCheckUpdate,
+                onAutoCheckUpdateChange = {
+                    autoCheckUpdate = it
+                    prefs.edit().putBoolean("autoCheckUpdate", it).apply()
+                },
             )
         } else {
         LazyColumn(
@@ -273,6 +294,21 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
                 bottom = padding.calculateBottomPadding() + 24.dp,
             ),
         ) {
+            updateInfo?.let { info ->
+                item(key = "update-banner") {
+                    Group {
+                        Item(
+                            onClick = { tabIdx = 1 },
+                            title = {
+                                Text(
+                                    text = "发现新版 v${info.version}，点这里去设置更新",
+                                    kind = CouiTextKind.ItemTitle,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
             item(key = "platforms") {
                 SelectorRow(
                     labels = Catalog.platforms.map { it.label },
@@ -530,8 +566,66 @@ private fun SettingsPage(
     onDefaultPlatformChange: (Int) -> Unit,
     showPoster: Boolean,
     onShowPosterChange: (Boolean) -> Unit,
+    updateInfo: UpdateInfo?,
+    onUpdateInfoChange: (UpdateInfo?) -> Unit,
+    autoCheckUpdate: Boolean,
+    onAutoCheckUpdateChange: (Boolean) -> Unit,
 ) {
     var defaultIdx by remember { mutableIntStateOf(defaultPlatform) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+
+    fun installApk(file: File) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            updateStatus = "需要先允许本应用安装未知应用，授权后回来再点下载更新"
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + context.packageName),
+                    )
+                )
+            }
+            return
+        }
+        val uri = FileProvider.getUriForFile(
+            context, context.packageName + ".fileprovider", file,
+        )
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }.onFailure { updateStatus = "打开安装器失败：${it.message ?: it.javaClass.simpleName}" }
+    }
+
+    fun startDownload(info: UpdateInfo) {
+        downloadProgress = 0f
+        updateStatus = "正在下载 v${info.version}…"
+        downloadJob = scope.launch {
+            try {
+                val file = Updater.download(context, info) { done, total ->
+                    downloadProgress = if (total > 0) done.toFloat() / total else null
+                }
+                updateStatus = "下载完成，正在打开安装器…"
+                installApk(file)
+            } catch (e: CancellationException) {
+                updateStatus = "已取消下载"
+            } catch (e: Exception) {
+                updateStatus = "下载失败：${e.message ?: e.javaClass.simpleName}，可重试"
+            } finally {
+                downloadJob = null
+                downloadProgress = null
+            }
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().consumeWindowInsets(padding),
         contentPadding = PaddingValues(
@@ -581,16 +675,126 @@ private fun SettingsPage(
             )
         }
         item(key = "about") {
-            Group(title = "关于") {
+            Group(title = "关于与更新") {
                 Item(
                     title = { Text(text = "国内影视排行榜", kind = CouiTextKind.ItemTitle) },
                     summary = {
                         Text(
-                            text = "版本 0.2.1 · 腾讯/爱奇艺/优酷/芒果/B站/豆瓣与全平台聚合榜，数据直连各平台公开接口",
+                            text = "版本 " + Updater.currentVersion(context) +
+                                " · 腾讯/爱奇艺/优酷/芒果/B站/豆瓣与全平台聚合榜，数据直连各平台公开接口",
                             kind = CouiTextKind.ItemSummary,
                         )
                     },
                 )
+                Divider()
+                Item(
+                    title = { Text(text = "启动时自动检查更新", kind = CouiTextKind.ItemTitle) },
+                    summary = {
+                        Text(text = "有新版时只在首页和这里小提示，不弹窗", kind = CouiTextKind.ItemSummary)
+                    },
+                    trailing = {
+                        Switch(checked = autoCheckUpdate, onCheckedChange = onAutoCheckUpdateChange)
+                    },
+                )
+                Divider()
+                Item(title = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                if (checking) return@Button
+                                checking = true
+                                updateStatus = "正在检查更新…"
+                                scope.launch {
+                                    try {
+                                        val info = Updater.check(Updater.currentVersion(context))
+                                        onUpdateInfoChange(info)
+                                        updateStatus = if (info == null)
+                                            "已是最新版 v" + Updater.currentVersion(context)
+                                        else "发现新版 v${info.version}"
+                                    } catch (e: Exception) {
+                                        updateStatus =
+                                            "检查更新失败：${e.message ?: e.javaClass.simpleName}"
+                                    } finally {
+                                        checking = false
+                                    }
+                                }
+                            },
+                            style = CouiButtonStyle.Secondary,
+                            modifier = Modifier.width(120.dp),
+                        ) {
+                            Text(text = if (checking) "检查中…" else "检查更新", kind = CouiTextKind.Button)
+                        }
+                        if (updateInfo != null && downloadJob == null) {
+                            Button(
+                                onClick = { startDownload(updateInfo) },
+                                style = CouiButtonStyle.Primary,
+                                modifier = Modifier.width(120.dp),
+                            ) {
+                                Text(text = "下载更新", kind = CouiTextKind.Button)
+                            }
+                        }
+                        if (downloadJob != null) {
+                            Button(
+                                onClick = { downloadJob?.cancel() },
+                                style = CouiButtonStyle.Secondary,
+                                modifier = Modifier.width(120.dp),
+                            ) {
+                                Text(text = "取消下载", kind = CouiTextKind.Button)
+                            }
+                        }
+                    }
+                })
+                updateInfo?.let { info ->
+                    Divider()
+                    Item(
+                        title = {
+                            Text(
+                                text = "新版 v${info.version}" +
+                                    if (info.sizeBytes > 0)
+                                        " · %.1f MB".format(info.sizeBytes / 1024.0 / 1024.0)
+                                    else "",
+                                kind = CouiTextKind.ItemTitle,
+                            )
+                        },
+                        summary = {
+                            Text(
+                                text = info.notes.ifEmpty { "暂无更新说明" },
+                                kind = CouiTextKind.ItemSummary,
+                            )
+                        },
+                    )
+                }
+                downloadProgress?.let { progress ->
+                    Divider()
+                    Item(
+                        title = {
+                            Text(
+                                text = "下载进度 ${(progress * 100).toInt()}%",
+                                kind = CouiTextKind.ItemTitle,
+                            )
+                        },
+                        summary = {
+                            Box(
+                                Modifier.fillMaxWidth().height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(CouiTheme.colorScheme.container)
+                            ) {
+                                Box(
+                                    Modifier.fillMaxWidth(progress.coerceIn(0f, 1f))
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(CouiTheme.colorScheme.accent)
+                                )
+                            }
+                        },
+                    )
+                }
+                updateStatus?.let { status ->
+                    Divider()
+                    Item(title = {
+                        Text(text = status, kind = CouiTextKind.ItemSummary)
+                    })
+                }
             }
         }
     }

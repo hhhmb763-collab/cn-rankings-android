@@ -76,6 +76,7 @@ jobs:
           - 评分排序加载更多后全局重排，不再回升
           - 详情页补简介、演职员、类型地区，返回保留滚动位置
           - 平台标签行支持触摸与鼠标拖拽滚动
+          - 新增应用内检查更新与下载安装
           NOTES
           gh release create "$GITHUB_REF_NAME" "cn-rankings-$VERSION.apk" \
             --title "国内影视排行榜 $GITHUB_REF_NAME" \
