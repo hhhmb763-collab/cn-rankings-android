@@ -27,7 +27,7 @@ android {
     }
     signingConfigs {
         if (hasSigning) {
-            create("release") {
+            create("releaseSigning") {
                 storeFile = file(keystoreFile!!)
                 storePassword = keystorePassword
                 this.keyAlias = keyAlias
@@ -46,7 +46,7 @@ android {
                 "proguard-rules.pro"
             )
             if (hasSigning) {
-                signingConfig = signingConfigs.getByName("release")
+                signingConfig = signingConfigs.getByName("releaseSigning")
             }
         }
     }
