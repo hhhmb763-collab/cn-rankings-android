@@ -3,12 +3,12 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val keystoreFile = providers.environmentVariable("KEYSTORE_FILE").orNull
-val keystorePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull
-val keyAlias = providers.environmentVariable("KEY_ALIAS").orNull
-val keyPassword = providers.environmentVariable("KEY_PASSWORD").orNull
-val hasSigning = !keystoreFile.isNullOrBlank() && !keystorePassword.isNullOrBlank() &&
-    !keyAlias.isNullOrBlank() && !keyPassword.isNullOrBlank()
+val envKeystoreFile = providers.environmentVariable("KEYSTORE_FILE").orNull
+val envStorePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull
+val envKeyAlias = providers.environmentVariable("KEY_ALIAS").orNull
+val envKeyPassword = providers.environmentVariable("KEY_PASSWORD").orNull
+val hasSigning = !envKeystoreFile.isNullOrBlank() && !envStorePassword.isNullOrBlank() &&
+    !envKeyAlias.isNullOrBlank() && !envKeyPassword.isNullOrBlank()
 
 android {
     namespace = "io.github.hhhmb763collab.cnrankings"
@@ -26,15 +26,14 @@ android {
         compose = true
     }
     val releaseSigningConfig = if (hasSigning) {
-        val ksFile = rootProject.file(keystoreFile!!)
+        val ksFile = rootProject.file(envKeystoreFile!!)
         println("SIGNING_DIAG hasSigning=true keystoreFile=" + ksFile.absolutePath + " exists=" + ksFile.isFile)
         require(ksFile.isFile) { "签名密钥文件不存在: " + ksFile.absolutePath }
         signingConfigs.create("releaseSigning") {
             storeFile = ksFile
-            storePassword = keystorePassword
-            keyAlias = keyAlias
-            keyPassword = keyPassword
-            storeType = "PKCS12"
+            storePassword = envStorePassword
+            keyAlias = envKeyAlias
+            keyPassword = envKeyPassword
         }.also {
             println("SIGNING_DIAG cfg.storeFile=" + it.storeFile + " alias=" + it.keyAlias)
         }
