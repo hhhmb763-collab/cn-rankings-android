@@ -27,13 +27,18 @@ android {
     }
     signingConfigs {
         if (hasSigning) {
-            create("releaseSigning") {
-                storeFile = rootProject.file(keystoreFile!!)
-                storePassword = keystorePassword
-                this.keyAlias = keyAlias
-                this.keyPassword = keyPassword
-                storeType = "PKCS12"
-            }
+            val ksFile = file(keystoreFile!!)
+            println("SIGNING_DIAG hasSigning=true keystoreFile=" + ksFile.absolutePath + " exists=" + ksFile.isFile + " size=" + if (ksFile.isFile) ksFile.length() else -1)
+            require(ksFile.isFile) { "签名密钥文件不存在: " + ksFile.absolutePath }
+            val cfg = create("releaseSigning")
+            cfg.setStoreFile(ksFile)
+            cfg.setStorePassword(keystorePassword)
+            cfg.setKeyAlias(keyAlias)
+            cfg.setKeyPassword(keyPassword)
+            cfg.setStoreType("PKCS12")
+            println("SIGNING_DIAG cfg.storeFile=" + cfg.storeFile)
+        } else {
+            println("SIGNING_DIAG hasSigning=false")
         }
     }
     buildTypes {

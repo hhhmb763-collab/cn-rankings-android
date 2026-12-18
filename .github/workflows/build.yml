@@ -46,11 +46,15 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.p12"
       - name: 构建 release
         env:
-          KEYSTORE_FILE: ${{ runner.temp }}/release.p12
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-configuration-cache --stacktrace
+        run: |
+          set -euo pipefail
+          export KEYSTORE_FILE="$RUNNER_TEMP/release.p12"
+          echo "SIGNING_DIAG KEYSTORE_FILE=$KEYSTORE_FILE"
+          ls -l "$KEYSTORE_FILE"
+          ./gradlew :app:assembleRelease --no-configuration-cache --stacktrace
       - name: 验证签名
         run: |
           set -euo pipefail
