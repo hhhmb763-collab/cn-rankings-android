@@ -28,6 +28,11 @@ data class RankItem(
     val rating: Double?,
     val year: Int?,
     val link: String,
+    val sourceRank: Int = 0,
+    val actors: String = "",
+    val directors: String = "",
+    val genres: String = "",
+    val area: String = "",
 ) {
     val key: String get() = "$platform:$rawId"
 }
@@ -157,6 +162,13 @@ private fun fixUrl(u: String): String = when {
     else -> u
 }
 
+private fun flexText(v: Any?): String = when (v) {
+    null, JSONObject.NULL -> ""
+    is JSONArray -> (0 until v.length()).map { str(v.opt(it)) }
+        .filter { it.isNotEmpty() }.joinToString(" / ")
+    else -> str(v)
+}
+
 private fun cleanTitle(t: String): String =
     t.trim().replace(Regex("·更新$"), "").replace(Regex("\\s*第\\d+集$"), "")
         .replace(Regex("\\s+"), " ").trim()
@@ -214,7 +226,76 @@ private fun getJson(
     return JSONObject(resp.body)
 }
 
+data class DetailInfo(
+    val intro: String = "",
+    val actors: String = "",
+    val directors: String = "",
+    val staff: String = "",
+    val genres: String = "",
+    val area: String = "",
+    val year: Int? = null,
+    val extraLine: String = "",
+)
+
 object Rankings {
+
+    /** 详情补充：豆瓣/B站有公开详情接口；其余平台用榜单接口已有字段，不额外请求。 */
+    suspend fun fetchDetail(item: RankItem): DetailInfo? = withContext(Dispatchers.IO) {
+        when (item.platform) {
+            "bilibili" -> runCatching { fetchBilibiliDetail(item.rawId) }.getOrNull()
+            "douban" -> runCatching { fetchDoubanDetail(item) }.getOrNull()
+            else -> null
+        }
+    }
+
+    private fun fetchBilibiliDetail(seasonId: String): DetailInfo {
+        val data = getJson(
+            "https://api.bilibili.com/pgc/view/web/season",
+            headers = mapOf("Referer" to "https://www.bilibili.com/", "User-Agent" to UA_PC),
+            params = mapOf("season_id" to seasonId),
+        )
+        val r = data.o("result") ?: throw IllegalStateException("B站详情为空")
+        val areas = r.a("areas").objects().map { it.s("name") }.filter { it.isNotEmpty() }
+        val styles = r.a("styles")?.let { arr ->
+            (0 until arr.length()).map { str(arr.opt(it)) }.filter { it.isNotEmpty() }
+        } ?: emptyList()
+        val pubTime = r.o("publish")?.s("pub_time") ?: ""
+        return DetailInfo(
+            intro = r.s("evaluate"),
+            actors = r.s("actors"),
+            staff = r.s("staff"),
+            genres = styles.joinToString(" / "),
+            area = areas.joinToString(" / "),
+            year = pubTime.take(4).toIntOrNull(),
+        )
+    }
+
+    private fun fetchDoubanDetail(item: RankItem): DetailInfo {
+        val kind = if (item.category == "movie") "movie" else "tv"
+        val data = getJson(
+            "https://m.douban.com/rexxar/api/v2/$kind/${item.rawId}",
+            headers = mapOf("Referer" to "https://m.douban.com/", "User-Agent" to UA_PC),
+        )
+        fun names(key: String) = data.a(key).objects()
+            .map { it.s("name") }.filter { it.isNotEmpty() }.joinToString(" / ")
+        fun strs(key: String) = data.a(key)?.let { arr ->
+            (0 until arr.length()).map { str(arr.opt(it)) }.filter { it.isNotEmpty() }
+        } ?: emptyList()
+        val extra = listOf(
+            strs("durations").joinToString(" / "),
+            strs("languages").joinToString(" / "),
+            strs("pubdate").firstOrNull() ?: "",
+        ).filter { it.isNotEmpty() }.joinToString(" · ")
+        return DetailInfo(
+            intro = data.s("intro"),
+            actors = names("actors"),
+            directors = names("directors"),
+            genres = strs("genres").joinToString(" / "),
+            area = strs("countries").joinToString(" / "),
+            year = data.s("year").take(4).toIntOrNull(),
+            extraLine = extra,
+        )
+    }
 
     suspend fun fetch(
         platform: Platform,
@@ -306,6 +387,9 @@ object Rankings {
                 description = prm.s("second_title"), extra = extra, rating = rating,
                 year = prm.s("year").takeIf { it.matches(Regex("\\d{4}")) }?.toInt(),
                 link = "https://v.qq.com/x/cover/${prm.s("cid")}.html",
+                actors = prm.s("leading_actor").trim('[', ']').replace(Regex("\\s+"), " / "),
+                genres = prm.s("main_genre"),
+                area = prm.s("area_name"),
             )
         }
         return PageResult(items, hasNext)
@@ -333,7 +417,9 @@ object Rankings {
         val rankBase = (page - 1) * 30
         val items = videos.mapIndexed { idx, v ->
             val corner = v.s("lowerRightCorner")
-            val rating = if (corner.matches(Regex("\\d+(\\.\\d+)?"))) corner.toDouble() else null
+            val sns = v.optDouble("snsScore", 0.0)
+            val rating = if (corner.matches(Regex("\\d+(\\.\\d+)?"))) corner.toDouble()
+                else sns.takeIf { it > 0 }
             val extraParts = mutableListOf<String>()
             if (corner.isNotEmpty() && rating == null) extraParts.add(corner)
             if (v.optBoolean("exclusive", false)) extraParts.add("爱奇艺独播")
@@ -349,9 +435,12 @@ object Rankings {
                 backdrop = fixUrl(v.s("qualityImageUrl").ifEmpty { v.s("imageUrl") }),
                 description = v.s("desc").ifEmpty { v.o("kvs")?.s("featureSubTitle") ?: "" },
                 extra = extraParts.joinToString(" · "), rating = rating,
-                year = if (category.id == "movie" && period.length >= 4)
-                    period.take(4).toIntOrNull() else null,
+                year = v.optInt("year", 0).takeIf { it in 1900..2100 }
+                    ?: if (category.id == "movie" && period.length >= 4)
+                        period.take(4).toIntOrNull() else null,
                 link = fixUrl(v.o("kvs")?.s("featurePageUrl")?.ifEmpty { null } ?: v.s("pageUrl")),
+                actors = flexText(v.opt("mainActors")),
+                genres = flexText(v.opt("tags")),
             )
         }
         return PageResult(items, items.size >= 30)
@@ -529,6 +618,10 @@ object Rankings {
                 extra = extraParts.joinToString(" · "),
                 rating = score?.takeIf { it > 0 },
                 year = doc.s("year").takeIf { it.matches(Regex("\\d{4}")) }?.toInt(),
+                genres = doc.a("kind")?.let { arr ->
+                    (0 until arr.length()).map { str(arr.opt(it)) }
+                        .filter { it.isNotEmpty() }.joinToString(" / ")
+                } ?: "",
                 link = if (doc.s("playPartId").isNotEmpty())
                     "https://www.mgtv.com/b/${doc.s("clipId")}/${doc.s("playPartId")}.html"
                 else "https://www.mgtv.com/lib/$channelId",
@@ -670,6 +763,11 @@ object Rankings {
                 merged.add(item)
             }
         }
-        PageResult(merged.take(40), false)
+        PageResult(
+            merged.take(40).mapIndexed { idx, item ->
+                item.copy(rank = idx + 1, sourceRank = item.rank)
+            },
+            false,
+        )
     }
 }

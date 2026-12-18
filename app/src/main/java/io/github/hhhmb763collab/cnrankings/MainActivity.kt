@@ -10,7 +10,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.rememberSplineBasedDecay
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.animateDecay
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,12 +47,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -118,10 +127,21 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<RankItem?>(null) }
     val scope = rememberCoroutineScope()
+    // 列表状态提升到详情页判断之前：进详情再返回时不销毁，滚动位置和已加载分页都保留
+    val listState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
 
     val platform = Catalog.platforms[platformIdx]
     val category = platform.categories[categoryIdx.coerceIn(0, platform.categories.lastIndex)]
     val sort = platform.sorts.getOrNull(sortIdx)?.id
+
+    // 评分排序在客户端对全部已加载条目全局重排（稳定排序，无评分排最后），
+    // 避免接口分页顺序不严格时加载更多后评分回升
+    fun sortedForSort(list: List<RankItem>): List<RankItem> =
+        if (sort == "rank" || sort == "score")
+            list.sortedWith(compareByDescending { it.rating ?: -1.0 })
+        else list
 
     LaunchedEffect(platformIdx, categoryIdx, sortIdx, refreshKey) {
         loading = true
@@ -129,7 +149,7 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
         page = 1
         try {
             val result = Rankings.fetch(platform, category, sort, 1)
-            items = result.items
+            items = sortedForSort(result.items)
             hasMore = result.hasMore && platform.paged
             if (result.items.isEmpty()) error = "榜单为空，接口可能暂时不可用"
         } catch (e: Exception) {
@@ -149,7 +169,7 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
             try {
                 val result = Rankings.fetch(platform, category, sort, nextPage)
                 val seen = items.map { it.key }.toSet()
-                items = items + result.items.filter { it.key !in seen }
+                items = sortedForSort(items + result.items.filter { it.key !in seen })
                 page = nextPage
                 hasMore = result.hasMore && result.items.isNotEmpty()
             } catch (e: Exception) {
@@ -164,16 +184,17 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
     val detail = selected
     if (detail != null) {
         BackHandler { selected = null }
-        DetailPage(item = detail, onBack = { selected = null })
+        DetailPage(item = detail, aggregate = platform.id == "all", onBack = { selected = null })
         return
     }
 
-    val listState = rememberLazyListState()
     LaunchedEffect(listState, hasMore, items.size) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { last ->
-                if (hasMore && items.isNotEmpty() && last >= items.size - 5) loadMore()
-            }
+        snapshotFlow {
+            val info = listState.layoutInfo
+            (info.visibleItemsInfo.lastOrNull()?.index ?: 0) to info.totalItemsCount
+        }.collect { (last, total) ->
+            if (hasMore && items.isNotEmpty() && total > 0 && last >= total - 2) loadMore()
+        }
     }
 
     Scaffold(
@@ -317,7 +338,13 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
                         Group(title = "${platform.boardTitle}-${category.label}") {
                             items.forEachIndexed { index, item ->
                                 if (index > 0) Divider()
-                                RankRow(item = item, showPoster = showPoster, onClick = { selected = item })
+                                RankRow(
+                                    item = item,
+                                    displayRank = index + 1,
+                                    aggregate = platform.id == "all",
+                                    showPoster = showPoster,
+                                    onClick = { selected = item },
+                                )
                             }
                         }
                     }
@@ -358,12 +385,40 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
 private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val colors = CouiTheme.colorScheme
     val rowState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val decay = rememberSplineBasedDecay<Float>()
     LaunchedEffect(selected, labels.size) {
         if (selected in labels.indices) rowState.animateScrollToItem(selected)
     }
     LazyRow(
         state = rowState,
-        modifier = Modifier.fillMaxWidth(),
+        // 关掉 LazyRow 自带滚动，改用 draggable 统一处理触摸与鼠标拖拽
+        // （远程控制的鼠标拖拽在自带滚动下无反应），带惯性甩动；滚轮单独处理
+        userScrollEnabled = false,
+        modifier = Modifier.fillMaxWidth()
+            .draggable(
+                state = rememberDraggableState { delta ->
+                    scope.launch { rowState.scrollBy(-delta) }
+                },
+                orientation = Orientation.Horizontal,
+                onDragStopped = { velocity ->
+                    scope.launch { rowState.animateDecay(-velocity, decay) }
+                },
+            )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            val delta = event.changes.firstOrNull()?.scrollDelta
+                            if (delta != null && (delta.x != 0f || delta.y != 0f)) {
+                                scope.launch { rowState.scrollBy((delta.x + delta.y) * 40f) }
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            },
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -391,7 +446,7 @@ private fun SelectorRow(labels: List<String>, selected: Int, onSelect: (Int) -> 
     }
 }
 @Composable
-private fun RankRow(item: RankItem, showPoster: Boolean, onClick: () -> Unit) {
+private fun RankRow(item: RankItem, displayRank: Int, aggregate: Boolean, showPoster: Boolean, onClick: () -> Unit) {
     val colors = CouiTheme.colorScheme
     Item(
         onClick = onClick,
@@ -399,9 +454,9 @@ private fun RankRow(item: RankItem, showPoster: Boolean, onClick: () -> Unit) {
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BasicText(
-                    text = item.rank.toString(),
+                    text = displayRank.toString(),
                     style = TextStyle(
-                        color = if (item.rank <= 3) colors.accent else colors.onSurfaceVariant,
+                        color = if (displayRank <= 3) colors.accent else colors.onSurfaceVariant,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                     ),
@@ -425,11 +480,19 @@ private fun RankRow(item: RankItem, showPoster: Boolean, onClick: () -> Unit) {
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val meta = listOfNotNull(
-                        item.rating?.let { "评分 %.1f".format(it) },
-                        item.year?.toString(),
-                        item.platformLabel.takeIf { item.platform != "douban" },
-                    ).joinToString(" · ")
+                    val meta = if (aggregate) {
+                        listOfNotNull(
+                            item.rating?.let { "评分 %.1f".format(it) },
+                            item.year?.toString(),
+                            "${item.platformLabel} · 原榜第 ${item.sourceRank}",
+                        ).joinToString(" · ")
+                    } else {
+                        listOfNotNull(
+                            item.rating?.let { "评分 %.1f".format(it) },
+                            item.year?.toString(),
+                            item.platformLabel.takeIf { item.platform != "douban" },
+                        ).joinToString(" · ")
+                    }
                     if (meta.isNotEmpty()) {
                         Text(text = meta, kind = CouiTextKind.ItemSummary, color = colors.accent)
                     }
@@ -523,7 +586,7 @@ private fun SettingsPage(
                     title = { Text(text = "国内影视排行榜", kind = CouiTextKind.ItemTitle) },
                     summary = {
                         Text(
-                            text = "版本 0.2.0 · 腾讯/爱奇艺/优酷/芒果/B站/豆瓣与全平台聚合榜，数据直连各平台公开接口",
+                            text = "版本 0.2.1 · 腾讯/爱奇艺/优酷/芒果/B站/豆瓣与全平台聚合榜，数据直连各平台公开接口",
                             kind = CouiTextKind.ItemSummary,
                         )
                     },
@@ -534,9 +597,16 @@ private fun SettingsPage(
 }
 
 @Composable
-private fun DetailPage(item: RankItem, onBack: () -> Unit) {
+private fun DetailPage(item: RankItem, aggregate: Boolean, onBack: () -> Unit) {
     val context = LocalContext.current
     val colors = CouiTheme.colorScheme
+    var info by remember(item.key) { mutableStateOf<DetailInfo?>(null) }
+    var infoLoading by remember(item.key) { mutableStateOf(false) }
+    LaunchedEffect(item.key) {
+        infoLoading = true
+        info = Rankings.fetchDetail(item)
+        infoLoading = false
+    }
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         topBar = {
@@ -603,9 +673,11 @@ private fun DetailPage(item: RankItem, onBack: () -> Unit) {
                     )
                     Spacer(Modifier.height(6.dp))
                     val meta = listOfNotNull(
-                        "${item.platformLabel}第${item.rank}名",
+                        if (aggregate)
+                            "聚合第${item.rank} · ${item.platformLabel}原榜第${item.sourceRank}名"
+                        else "${item.platformLabel}第${item.rank}名",
                         item.rating?.let { "评分 %.1f".format(it) },
-                        item.year?.toString(),
+                        (info?.year ?: item.year)?.toString(),
                     ).joinToString(" · ")
                     Text(text = meta, kind = CouiTextKind.ItemSummary, color = colors.accent)
                     if (item.extra.isNotEmpty()) {
@@ -618,11 +690,41 @@ private fun DetailPage(item: RankItem, onBack: () -> Unit) {
                     }
                 }
             }
-            if (item.description.isNotEmpty()) {
+            val genres = info?.genres?.ifEmpty { item.genres } ?: item.genres
+            val area = info?.area?.ifEmpty { item.area } ?: item.area
+            val directors = info?.directors?.ifEmpty { item.directors } ?: item.directors
+            val actors = info?.actors?.ifEmpty { item.actors } ?: item.actors
+            val intro = info?.intro?.ifEmpty { item.description } ?: item.description
+            val infoLines = listOfNotNull(
+                genres.takeIf { it.isNotEmpty() }?.let { "类型：$it" },
+                area.takeIf { it.isNotEmpty() }?.let { "地区：$it" },
+                info?.extraLine?.takeIf { it.isNotEmpty() },
+                directors.takeIf { it.isNotEmpty() }?.let { "导演：$it" },
+                actors.takeIf { it.isNotEmpty() }?.let { "主演：$it" },
+                info?.staff?.takeIf { it.isNotEmpty() }?.let { "制作：$it" },
+            )
+            if (infoLines.isNotEmpty() || infoLoading) {
+                Spacer(Modifier.height(18.dp))
+                Group(title = "详情") {
+                    infoLines.forEachIndexed { index, line ->
+                        if (index > 0) Divider()
+                        Item(title = {
+                            Text(text = line, kind = CouiTextKind.ItemSummary)
+                        })
+                    }
+                    if (infoLoading) {
+                        if (infoLines.isNotEmpty()) Divider()
+                        Item(title = {
+                            Text(text = "正在加载详情…", kind = CouiTextKind.ItemSummary)
+                        })
+                    }
+                }
+            }
+            if (intro.isNotEmpty()) {
                 Spacer(Modifier.height(18.dp))
                 Group(title = "简介") {
                     Item(title = {
-                        Text(text = item.description, kind = CouiTextKind.ItemSummary)
+                        Text(text = intro, kind = CouiTextKind.ItemSummary)
                     })
                 }
             }
