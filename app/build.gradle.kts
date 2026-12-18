@@ -25,21 +25,22 @@ android {
     buildFeatures {
         compose = true
     }
-    signingConfigs {
-        if (hasSigning) {
-            val ksFile = file(keystoreFile!!)
-            println("SIGNING_DIAG hasSigning=true keystoreFile=" + ksFile.absolutePath + " exists=" + ksFile.isFile + " size=" + if (ksFile.isFile) ksFile.length() else -1)
-            require(ksFile.isFile) { "签名密钥文件不存在: " + ksFile.absolutePath }
-            val cfg = create("releaseSigning")
-            cfg.setStoreFile(ksFile)
-            cfg.setStorePassword(keystorePassword)
-            cfg.setKeyAlias(keyAlias)
-            cfg.setKeyPassword(keyPassword)
-            cfg.setStoreType("PKCS12")
-            println("SIGNING_DIAG cfg.storeFile=" + cfg.storeFile)
-        } else {
-            println("SIGNING_DIAG hasSigning=false")
+    val releaseSigningConfig = if (hasSigning) {
+        val ksFile = rootProject.file(keystoreFile!!)
+        println("SIGNING_DIAG hasSigning=true keystoreFile=" + ksFile.absolutePath + " exists=" + ksFile.isFile)
+        require(ksFile.isFile) { "签名密钥文件不存在: " + ksFile.absolutePath }
+        signingConfigs.create("releaseSigning") {
+            storeFile = ksFile
+            storePassword = keystorePassword
+            keyAlias = keyAlias
+            keyPassword = keyPassword
+            storeType = "PKCS12"
+        }.also {
+            println("SIGNING_DIAG cfg.storeFile=" + it.storeFile + " alias=" + it.keyAlias)
         }
+    } else {
+        println("SIGNING_DIAG hasSigning=false")
+        null
     }
     buildTypes {
         release {
@@ -50,8 +51,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (hasSigning) {
-                signingConfig = signingConfigs.getByName("releaseSigning")
+            if (releaseSigningConfig != null) {
+                signingConfig = releaseSigningConfig
             }
         }
     }
