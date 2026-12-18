@@ -205,7 +205,7 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
                     items = listOf(
                         CouiNavigationItem(
                             title = "首页",
-                            icon = CouiIcons.Outlined.Grid,
+                            icon = CouiIcons.Filled.Grid,
                             selectedIcon = CouiIcons.Filled.Grid,
                         ),
                         CouiNavigationItem(
@@ -215,7 +215,7 @@ private fun RankingsApp(themeMode: Int, onThemeModeChange: (Int) -> Unit) {
                         ),
                     ),
                     selectedIndex = tabIdx,
-                    showSelectionIndicator = true,
+                    visible = true,
                     onSelection = { tabIdx = it },
                 )
             } else {
